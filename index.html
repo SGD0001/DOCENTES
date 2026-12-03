@@ -2514,8 +2514,8 @@ video {
                                     <th class="p-2 text-left">Estudiante</th>
                                     <th class="p-2 text-left">Cédula</th>
                                     <!-- Las columnas de insumo se agregan aquí dinámicamente por JS (nptRegenerarEncabezadoCuadroGeneral), según el curso/paralelo activo. -->
-                                    <th class="p-2 text-center bg-indigo-50 npt-th-cuadro-fijo">Promedio Insumos (70%)</th>
-                                    <th class="p-2 text-center npt-th-cuadro-fijo">📝 Examen (30%)</th>
+                                    <th id="cuadro-th-insumos" class="p-2 text-center bg-indigo-50 npt-th-cuadro-fijo">Promedio de insumos (70%)</th>
+                                    <th id="cuadro-th-examen" class="p-2 text-center npt-th-cuadro-fijo">📝 Examen (30%)</th>
                                     <th class="p-2 text-center bg-emerald-50 npt-th-cuadro-fijo">Nota Final</th>
                                     <th class="p-2 text-center bg-amber-50" title="Promedio de los 3 trimestres — no depende del filtro de trimestre de arriba">Promedio Anual</th>
                                     <th class="p-2 text-center bg-amber-50" title="Resultado final de la materia — no depende del filtro de trimestre de arriba">Estado Final</th>
@@ -2550,6 +2550,14 @@ video {
                                 <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Estado actual</label>
                                 <div id="cfg-periodo-estado" class="px-3 py-2 bg-white border rounded-lg text-sm text-slate-500">—</div>
                             </div>
+                        </div>
+                        <div id="cfg-periodos-bloque" class="mb-3">
+                            <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+                                <h5 class="font-bold text-xs text-slate-600 uppercase">Períodos académicos</h5>
+                                <button type="button" onclick="abrirAsistentePeriodoNuevo()" class="bg-emerald-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-emerald-700">➕ Nuevo período</button>
+                            </div>
+                            <div id="cfg-periodos-lista" class="space-y-1.5"></div>
+                            <p class="text-[11px] text-slate-400 mt-1">Al crear un período nuevo, el actual se cierra con una copia verificada que puedes consultar aquí en solo lectura. El campo «Guardar» de arriba solo corrige el nombre del período activo.</p>
                         </div>
                         <hr class="border-slate-200 my-3">
                         <h5 class="font-bold text-xs text-slate-600 uppercase mb-2">Trimestres del período</h5>
@@ -2594,7 +2602,7 @@ video {
                         <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
                             <h4 class="font-bold text-sm">🧮 Fórmula del promedio (Cuadro General)</h4>
                         </div>
-                        <p class="text-[11px] text-slate-500 mb-3">Por defecto: <strong>Examen 30%</strong> + <strong>Promedio de Insumos 70%</strong>. El promedio de insumos SIEMPRE se calcula sumando Cuaderno + Libro + Talleres + Tarea y dividiendo para 4 (un insumo sin registrar cuenta como 0 en la suma, el divisor no cambia). El examen es un componente aparte.</p>
+                        <p class="text-[11px] text-slate-500 mb-3">Nota del trimestre = <strong>Promedio de insumos × (100 − P) %</strong> + <strong>Examen × P %</strong>. Por defecto P = 30 (Insumos 70 %, Examen 30 %). El promedio de insumos suma las notas de los <strong>insumos activos</strong> del curso, paralelo y trimestre (entre 4 y 8, con las etiquetas que configures) y divide para la <strong>cantidad de insumos activos</strong>: un insumo activo sin nota cuenta como 0. Con recuperación, la nota del insumo o del examen es el promedio entre la original y la recuperación, salvo que la recuperación sea menor: entonces se mantiene la original. Si todavía no hay notas de insumos o de examen, la nota del trimestre muestra solo el componente disponible. El promedio anual es el promedio de los tres trimestres.</p>
                         <div id="cfg-formula-lista" class="space-y-2"></div>
                         <div class="flex gap-2 mt-3">
                             <button onclick="guardarFormulaPromedio()" class="bg-brand-600 text-white px-3 py-2 rounded-lg text-xs font-bold hover:bg-brand-700">💾 Guardar fórmula</button>
@@ -3494,6 +3502,7 @@ video {
         let database;
         let fb_modo = 'desconocido'; // 'sdk' | 'rest' | 'local'
         let estudiantes = [];
+        let SGC_CONSULTA = null; // { clave, nombre, datos } mientras se consulta un período anterior (solo lectura)
         let calificaciones = [];
         let estudianteActual = null;
         let nptInicioAccesoEstudiante = 0;
@@ -4081,6 +4090,7 @@ video {
 
         /** Lee un nodo RTDB. Prioriza SDK (tiempo real), cae a REST. */
         async function leerValorRutaFirebase(ruta) {
+            if (SGC_CONSULTA) { const archivado = sgcLecturaArchivada(ruta); if (archivado.hit) return archivado.valor; }
             if (database) {
                 try {
                     const snap = await database.ref(ruta).once('value');
@@ -4117,6 +4127,7 @@ video {
         }
 
         async function exigirSesionFirebase() {
+            if (SGC_CONSULTA) throw new Error('MODO_CONSULTA: estás consultando el período ' + SGC_CONSULTA.nombre + ' en solo lectura. Vuelve al período activo para guardar cambios.');
             const token=await obtenerAuthToken();
             const claims=decodificarClaimsFirebase(token);
             if(!token||claims.firebase?.sign_in_provider!=='password'||!claims.email) {
@@ -4283,6 +4294,9 @@ video {
         // REST streaming usa el ID token Firebase que ya emplean las escrituras.
         // Los listeners del SDK inicializado sin Firebase Auth no heredan ese token.
         function escucharRTDBEnTiempoReal(ruta, aplicar, alError = null) {
+            // Durante la consulta de un período anterior se ignoran las actualizaciones en vivo (al salir se recarga todo).
+            const aplicarOriginal = aplicar;
+            aplicar = (...args) => { if (SGC_CONSULTA) return; return aplicarOriginal(...args); };
             // Preferir el listener nativo autenticado: Realtime Database multiplexa
             // estas suscripciones por su conexión persistente y aplica reconexión/token.
             const authActual = typeof firebase !== 'undefined' && typeof firebase.auth === 'function' ? firebase.auth() : null;
@@ -6276,6 +6290,7 @@ video {
             mostrarPantalla('screen-login');
         }
         function switchTab(tab) {
+            if (SGC_CONSULTA && !['cuadro', 'asistencia'].includes(tab)) { alert('En la consulta de un período anterior solo están disponibles el Cuadro General y los reportes de asistencia. Vuelve al período activo para usar el resto.'); return; }
             document.getElementById('tab-asistencia').classList.toggle('hidden', tab !== 'asistencia');
             document.getElementById('tab-npt').classList.toggle('hidden', tab !== 'npt');
             document.getElementById('tab-cuadro').classList.toggle('hidden', tab !== 'cuadro');
@@ -9795,6 +9810,12 @@ video {
             const fila = document.getElementById('cuadro-general-thead-row');
             if (!fila) return;
             fila.querySelectorAll('.npt-th-insumo-dinamico').forEach(el => el.remove());
+            // Los porcentajes de los encabezados salen de la fórmula configurada (no son fijos).
+            const pesoExamenCfg = Math.min(100, Math.max(0, numero((formulaPromedioEfectiva() || FORMULA_DEFECTO).examen, 30)));
+            const pct = x => String(Number(x.toFixed(1)));
+            const thIns = document.getElementById('cuadro-th-insumos'), thExa = document.getElementById('cuadro-th-examen');
+            if (thIns) thIns.textContent = `Promedio de insumos (${pct(100 - pesoExamenCfg)}%)`;
+            if (thExa) thExa.textContent = `📝 Examen (${pct(pesoExamenCfg)}%)`;
             const referencia = fila.querySelector('.npt-th-cuadro-fijo');
             columnas.forEach(col => {
                 const th = document.createElement('th');
@@ -13217,7 +13238,7 @@ video {
             }
         }
         async function sincronizarMaximoPeriodoActivoParaLecturaEstudiante() {
-            if (!esSesionDocenteFirebase() || !cfgPeriodoActivo?.nombre || !nptMaxSolicitudesRecuperacionConfigurado()) return;
+            if (SGC_CONSULTA || !esSesionDocenteFirebase() || !cfgPeriodoActivo?.nombre || !nptMaxSolicitudesRecuperacionConfigurado()) return;
             if (Number(cfgPeriodoActivo.maxSolicitudesRecuperacionAnuales) === cfgMaxSolicitudesRecuperacion) return;
             try {
                 await guardarValorFirebase('configuracion/periodoActivo/maxSolicitudesRecuperacionAnuales', cfgMaxSolicitudesRecuperacion);
@@ -13250,11 +13271,12 @@ video {
                 // de una sola vez configuración extensa (por ejemplo, el historial curricular).
                 const campos = opciones.soloEsencialEstudiante && !esSesionDocenteFirebase()
                     ? ['periodoActivo','trimestres','trimestresPorPeriodo','formulaPromedio','perfilInstitucional','perfilDocente','firmaDocente','horarioDocente','logoReporte','reglasEvaluacion']
-                    : ['periodoActivo','trimestres','trimestresPorPeriodo','formulaPromedio','perfilInstitucional','perfilDocente','firmaDocente','planificacionesCurriculares','calendarioAcademico','horarioDocente','contadores','logoReporte','reglasEvaluacion','estructuraAcademica'];
+                    : ['periodoActivo','trimestres','trimestresPorPeriodo','formulaPromedio','perfilInstitucional','perfilDocente','firmaDocente','planificacionesCurriculares','periodos','calendarioAcademico','horarioDocente','contadores','logoReporte','reglasEvaluacion','estructuraAcademica'];
                 const cfg = await leerCamposConfiguracionFirebase(campos, campo =>
                     leerValorRutaFirebase(`configuracion/${campo}`)
                 );
                 cfgPeriodoActivo = (cfg && cfg.periodoActivo) || null;
+                if (esSesionDocenteFirebase()) cfgPeriodos = (cfg && cfg.periodos && typeof cfg.periodos === 'object') ? cfg.periodos : {};
                 await cargarMaxSolicitudesRecuperacionPeriodoActivo();
                 await sincronizarMaximoPeriodoActivoParaLecturaEstudiante();
                 cfgTrimestresLegacy = (cfg && cfg.trimestres) || null;
@@ -13974,6 +13996,7 @@ video {
                 : '<span class="text-slate-400">No hay período activo configurado</span>';
             // Badges de período (encabezado público y header del panel)
             actualizarBadgePeriodo();
+            renderPeriodosAcademicos();
 
             // Trimestres
             const listaT = document.getElementById('cfg-trimestres-lista');
@@ -14514,9 +14537,304 @@ video {
                 'reporte_asistencia_novedades_' + desde + '_' + hasta + '.html', 'landscape', ventanaPrevia);
         }
         // ---- Período activo ----
+        // ==================== PERÍODOS ACADÉMICOS: catálogo, cierre con archivo y consulta ====================
+        // Catálogo:  configuracion/periodos/{clave} → { nombre, estado:'activo'|'cerrado', creadoEn, cerradoEn?, archivado? }
+        // Archivo:   periodosArchivados/{clave}     → copia verificada del período al cerrarlo (solo docente):
+        //            { meta, estudiantes, nptNotas, nptEvaluacionesIA, nptSolicitudesRecuperacion, nptConfig,
+        //              formulaPromedio, trimestres, horarioDocente }
+        // Al crear un período nuevo: (1) se copia y VERIFICA el archivo del período que termina, (2) se respaldan
+        // las entregas (PDF) en un archivo descargable, (3) en UNA sola operación atómica se reinician las notas,
+        // entregas y habilitaciones y se activa el período nuevo. La asistencia no se borra (está fechada).
+        // La consulta de períodos anteriores es de SOLO LECTURA: las lecturas de esos nodos se sirven desde el
+        // archivo y toda escritura queda bloqueada (exigirSesionFirebase) hasta volver al período activo.
+        // Autor del sistema: Mgt. César Godoy R.
+        const SGC_NODOS_REINICIO_PERIODO = [
+            'nptNotas', 'nptEvaluacionesIA', 'nptArchivos', 'nptArchivosMeta', 'nptSolicitudesRecuperacion',
+            'nptExamenBloqueos', 'nptObservacionesDevolucion', 'nptHabilitacionEstudiantes', 'nptExamenHabilitacionEstudiantes',
+            'nptExamenRecuperacionHabilitacionEstudiantes', 'nptInsumoHabilitacionEstudiantes',
+            'nptInsumoRecuperacionHabilitacionEstudiantes', 'nptSupletorioHabilitacionEstudiantes'
+        ];
+        // Nodos del período vivo que NO se muestran en consulta (no pertenecen al archivo).
+        const SGC_NODOS_OCULTOS_EN_CONSULTA = SGC_NODOS_REINICIO_PERIODO.filter(n => !['nptNotas', 'nptEvaluacionesIA', 'nptSolicitudesRecuperacion'].includes(n));
+        let cfgPeriodos = {};
+        const _periodosRegistrando = new Set();
+
+        function sgcPeriodoNombreValido(nombre) {
+            const m = /^(\d{4})-(\d{4})$/.exec(texto(nombre).trim());
+            if (!m) return 'Escribe el período con el formato AAAA-AAAA (por ejemplo, 2026-2027).';
+            if (Number(m[2]) !== Number(m[1]) + 1) return 'El segundo año debe ser el siguiente al primero (por ejemplo, 2026-2027).';
+            return '';
+        }
+        // Firma estable de un valor para comparar lo escrito con lo leído (ignora null, vacíos y diferencias array/objeto).
+        function sgcFirmaDatos(valor) {
+            const norm = x => {
+                if (x === null || x === undefined) return undefined;
+                if (Array.isArray(x)) { const o = {}; x.forEach((e, i) => { const n = norm(e); if (n !== undefined) o[i] = n; }); return Object.keys(o).length ? o : undefined; }
+                if (typeof x === 'object') { const o = {}; Object.keys(x).sort().forEach(k => { const n = norm(x[k]); if (n !== undefined) o[k] = n; }); return Object.keys(o).length ? o : undefined; }
+                return x;
+            };
+            return JSON.stringify(norm(valor) ?? null);
+        }
+        // En consulta: devuelve el dato archivado para los nodos del período; null para los que no pertenecen al archivo.
+        function sgcLecturaArchivada(ruta) {
+            if (!SGC_CONSULTA) return { hit: false };
+            const partes = String(ruta || '').split('?')[0].split('/').filter(Boolean);
+            const a = SGC_CONSULTA.datos || {};
+            const bajar = (obj, ps) => ps.reduce((o, k) => (o && typeof o === 'object') ? o[k] : undefined, obj);
+            const raiz = {
+                nptNotas: a.nptNotas, nptEvaluacionesIA: a.nptEvaluacionesIA, nptSolicitudesRecuperacion: a.nptSolicitudesRecuperacion,
+                nptConfig: a.nptConfig, estudiantes: a.estudiantes
+            };
+            if (Object.prototype.hasOwnProperty.call(raiz, partes[0])) return { hit: true, valor: bajar(raiz[partes[0]], partes.slice(1)) ?? null };
+            if (partes[0] === 'configuracion') {
+                const cfg = {
+                    periodoActivo: { nombre: SGC_CONSULTA.nombre, activadoEn: a.meta?.creadoEn || a.meta?.cerradoEn || null },
+                    formulaPromedio: a.formulaPromedio ?? null,
+                    trimestresPorPeriodo: a.trimestres ? { [claveTrimestresPeriodo(SGC_CONSULTA.nombre)]: a.trimestres } : null,
+                    trimestres: null,
+                    horarioDocente: a.horarioDocente ?? null
+                };
+                if (Object.prototype.hasOwnProperty.call(cfg, partes[1])) return { hit: true, valor: bajar(cfg[partes[1]], partes.slice(2)) ?? null };
+                return { hit: false };
+            }
+            if (SGC_NODOS_OCULTOS_EN_CONSULTA.includes(partes[0]) || RUTAS_ESTUDIANTES.includes(partes[0])) return { hit: true, valor: null };
+            return { hit: false };
+        }
+        function sgcDescargarJSON(nombreArchivo, objeto) {
+            const blob = new Blob([JSON.stringify(objeto)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = nombreArchivo; document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+        }
+        // Vuelve a leer todo lo que usa el panel del docente (con SGC_CONSULTA activo lo sirve el archivo).
+        async function sgcRecargarDatosDocente() {
+            await cargarDatosFirebase();
+            await cargarConfigSistema();
+            await iniciarModuloNPT();
+            sgcRefrescarVistasDocente();
+        }
+        function sgcRefrescarVistasDocente() {
+            try { actualizarSelectores(); } catch (e) { console.warn('[PERIODO] selectores:', e?.message || e); }
+            try { actualizarPaneles(); } catch (e) { console.warn('[PERIODO] paneles:', e?.message || e); }
+            try { actualizarSelectoresTrimestre(); renderControlTrimestres(); renderTrimestresEstudiante(); } catch (e) { console.warn('[PERIODO] trimestres:', e?.message || e); }
+            try { renderCuadroGeneral(); } catch (e) { console.warn('[PERIODO] cuadro:', e?.message || e); }
+            try { actualizarBadgePeriodo(); } catch (_) {}
+            if (!document.getElementById('tab-configuracion')?.classList.contains('hidden')) { try { renderTabConfiguracion(); } catch (_) {} }
+        }
+
+        // ---- Catálogo en pantalla ----
+        async function asegurarPeriodoActivoEnCatalogo() {
+            const nombre = texto(cfgPeriodoActivo?.nombre).trim();
+            if (SGC_CONSULTA || !nombre || !esSesionDocenteFirebase()) return;
+            const clave = sanitizarClave(nombre);
+            if (cfgPeriodos[clave] || _periodosRegistrando.has(clave)) return;
+            _periodosRegistrando.add(clave);
+            try {
+                const registro = { nombre, estado: 'activo', creadoEn: texto(cfgPeriodoActivo.activadoEn) || new Date().toISOString() };
+                await guardarValorFirebase(`configuracion/periodos/${clave}`, registro);
+                cfgPeriodos[clave] = registro;
+                renderPeriodosAcademicos();
+            } catch (e) { console.warn('[PERIODO] No se pudo registrar el período activo en el catálogo:', e?.message || e); }
+            finally { _periodosRegistrando.delete(clave); }
+        }
+        function renderPeriodosAcademicos() {
+            const cont = document.getElementById('cfg-periodos-lista');
+            if (!cont || SGC_CONSULTA) return;
+            const activo = texto(cfgPeriodoActivo?.nombre).trim();
+            const claveActivo = activo ? sanitizarClave(activo) : '';
+            const mapa = { ...cfgPeriodos };
+            if (claveActivo && !mapa[claveActivo]) mapa[claveActivo] = { nombre: activo, estado: 'activo', creadoEn: texto(cfgPeriodoActivo?.activadoEn) };
+            const filas = Object.entries(mapa).map(([clave, p]) => ({ clave, ...p, activo: clave === claveActivo }))
+                .sort((a, b) => (b.activo - a.activo) || String(b.nombre).localeCompare(String(a.nombre), 'es', { numeric: true }));
+            cont.textContent = '';
+            if (!filas.length) { const v = document.createElement('p'); v.className = 'text-[11px] text-slate-400'; v.textContent = 'Todavía no hay períodos registrados.'; cont.appendChild(v); return; }
+            filas.forEach(f => {
+                const fila = document.createElement('div'); fila.className = 'flex items-center justify-between gap-2 bg-white border rounded-lg px-3 py-2 text-xs';
+                fila.dataset.clave = f.clave;
+                const izq = document.createElement('div');
+                const n = document.createElement('span'); n.className = 'font-bold text-slate-800'; n.textContent = f.nombre || f.clave;
+                const b = document.createElement('span');
+                b.className = 'ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold ' + (f.activo ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600');
+                b.textContent = f.activo ? '🟢 Activo' : (f.archivado ? '🔒 Cerrado y archivado' : 'Cerrado');
+                const fecha = document.createElement('span'); fecha.className = 'ml-2 text-[10px] text-slate-400';
+                const fc = f.activo ? f.creadoEn : f.cerradoEn; fecha.textContent = fc ? (f.activo ? 'desde ' : 'cerrado ') + nptFormatoFechaHora(fc) : '';
+                izq.append(n, b, fecha); fila.appendChild(izq);
+                if (!f.activo && f.archivado) {
+                    const btn = document.createElement('button'); btn.type = 'button'; btn.dataset.accion = 'consultar'; btn.dataset.clave = f.clave;
+                    btn.className = 'bg-indigo-600 text-white px-3 py-1 rounded-lg text-[11px] font-bold hover:bg-indigo-700'; btn.textContent = '👁️ Consultar (solo lectura)';
+                    fila.appendChild(btn);
+                }
+                cont.appendChild(fila);
+            });
+            if (!cont.dataset.enlazado) {
+                cont.dataset.enlazado = '1';
+                cont.addEventListener('click', ev => { const b = ev.target.closest('button[data-accion="consultar"]'); if (b) consultarPeriodoAnterior(b.dataset.clave); });
+            }
+            asegurarPeriodoActivoEnCatalogo();
+        }
+
+        // ---- Consulta de un período anterior (solo lectura) ----
+        function sgcMostrarBannerConsulta() {
+            document.getElementById('sgc-banner-consulta')?.remove();
+            if (!SGC_CONSULTA) { document.body.style.paddingTop = ''; return; }
+            const barra = document.createElement('div'); barra.id = 'sgc-banner-consulta'; barra.setAttribute('role', 'status');
+            barra.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99990;background:#4338ca;color:#fff;padding:8px 14px;font:600 13px system-ui,sans-serif;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap';
+            const t = document.createElement('span'); t.textContent = `👁️ Consultando el período ${SGC_CONSULTA.nombre} (solo lectura). No se puede modificar nada.`;
+            const b = document.createElement('button'); b.type = 'button'; b.textContent = '↩ Volver al período activo';
+            b.style.cssText = 'background:#fff;color:#4338ca;border:0;border-radius:8px;padding:5px 12px;font:700 12px system-ui,sans-serif;cursor:pointer';
+            b.addEventListener('click', salirConsultaPeriodo);
+            barra.append(t, b); document.body.appendChild(barra); document.body.style.paddingTop = '46px';
+        }
+        async function consultarPeriodoAnterior(clave) {
+            if (!esSesionDocenteFirebase()) return;
+            if (SGC_CONSULTA) { alert('Ya estás consultando un período. Vuelve primero al período activo.'); return; }
+            let datos;
+            try { datos = await leerValorRutaFirebase(`periodosArchivados/${clave}`); }
+            catch (e) { alert('No se pudo leer el archivo del período: ' + (e?.message || e)); return; }
+            if (!datos || !datos.meta?.nombre || datos.meta.verificado !== true) { alert('El archivo de ese período no existe o está incompleto, por lo que no se puede consultar.'); return; }
+            SGC_CONSULTA = { clave, nombre: String(datos.meta.nombre), datos };
+            try {
+                sgcMostrarBannerConsulta();
+                await sgcRecargarDatosDocente();
+                switchTab('cuadro');
+            } catch (e) {
+                console.error('[PERIODO] Error al abrir la consulta:', e);
+                SGC_CONSULTA = null; sgcMostrarBannerConsulta();
+                try { await sgcRecargarDatosDocente(); } catch (_) {}
+                alert('No se pudo abrir la consulta del período: ' + (e?.message || e));
+            }
+        }
+        async function salirConsultaPeriodo() {
+            if (!SGC_CONSULTA) return;
+            SGC_CONSULTA = null; sgcMostrarBannerConsulta();
+            try { await sgcRecargarDatosDocente(); } catch (e) { console.warn('[PERIODO] Recarga al salir de la consulta:', e?.message || e); alert('Se salió de la consulta, pero no se pudieron recargar todos los datos. Recarga la página si algo no se ve actualizado.'); }
+            switchTab('configuracion');
+        }
+
+        // ---- Cierre del período actual y creación del nuevo ----
+        async function sgcRespaldarEntregasAntesDeReiniciar(periodo) {
+            const [archivos, meta] = await Promise.all([leerValorRutaFirebase('nptArchivos'), leerValorRutaFirebase('nptArchivosMeta')]);
+            const hay = (archivos && Object.keys(archivos).length) || (meta && Object.keys(meta).length);
+            if (!hay) return 'sin entregas';
+            sgcDescargarJSON(`respaldo_entregas_${sanitizarClave(periodo)}_${new Date().toISOString().slice(0, 10)}.json`, { periodo, generado: new Date().toISOString(), nptArchivos: archivos || null, nptArchivosMeta: meta || null });
+            if (!confirm('Se descargó el respaldo de las entregas (PDF) del período ' + periodo + '.\n\nComprueba que el archivo se guardó en tu equipo. Las entregas se eliminarán de la base al crear el período nuevo.\n\n¿El archivo se descargó correctamente y deseas continuar?')) throw new Error('Operación cancelada: no se confirmó el respaldo de entregas. No se modificó nada del período actual.');
+            return 'respaldado';
+        }
+        async function sgcEjecutarNuevoPeriodo({ nombreNuevo, pasarNomina = true, informar = () => {} }) {
+            if (SGC_CONSULTA) throw new Error('Vuelve primero al período activo.');
+            if (!esSesionDocenteFirebase() || !(await ensureAuth())) throw new Error('Inicia sesión como docente para crear un período.');
+            nombreNuevo = texto(nombreNuevo).trim();
+            const errNombre = sgcPeriodoNombreValido(nombreNuevo); if (errNombre) throw new Error(errNombre);
+            const claveNueva = sanitizarClave(nombreNuevo);
+            const actual = texto(cfgPeriodoActivo?.nombre).trim();
+            const claveActual = actual ? sanitizarClave(actual) : '';
+            if (claveNueva === claveActual || cfgPeriodos[claveNueva]) throw new Error('Ya existe un período con ese nombre.');
+            const catalogoVivo = await leerValorRutaFirebase('configuracion/periodos');
+            if (catalogoVivo && catalogoVivo[claveNueva]) throw new Error('Ya existe un período con ese nombre.');
+            const ahora = new Date().toISOString();
+            const alumnos = actual ? estudiantes.filter(e => !e.periodoId || e.periodoId === actual) : [];
+            const cambios = {};
+            if (actual) {
+                informar(`1/5 Leyendo los datos del período ${actual}…`);
+                const [notas, evals, solic, config, formula, horario] = await Promise.all([
+                    leerValorRutaFirebase('nptNotas'), leerValorRutaFirebase('nptEvaluacionesIA'), leerValorRutaFirebase('nptSolicitudesRecuperacion'),
+                    leerValorRutaFirebase('nptConfig'), leerValorRutaFirebase('configuracion/formulaPromedio'), leerValorRutaFirebase('configuracion/horarioDocente')
+                ]);
+                const mapaEst = {}; alumnos.forEach(e => { mapaEst[e.cedula] = { ...e, periodoId: actual }; });
+                const archivo = JSON.parse(JSON.stringify({
+                    meta: { nombre: actual, clave: claveActual, cerradoEn: ahora, creadoEn: texto(cfgPeriodoActivo?.activadoEn) || null, version: 1, estudiantes: alumnos.length },
+                    estudiantes: mapaEst, nptNotas: notas ?? null, nptEvaluacionesIA: evals ?? null, nptSolicitudesRecuperacion: solic ?? null,
+                    nptConfig: config ?? null, formulaPromedio: formula ?? null, trimestres: cfgTrimestres ?? null, horarioDocente: horario ?? null
+                }));
+                informar('2/5 Guardando el archivo del período…');
+                await guardarValorFirebase(`periodosArchivados/${claveActual}`, archivo);
+                informar('3/5 Verificando que el archivo quedó completo…');
+                const leido = await leerValorRutaFirebase(`periodosArchivados/${claveActual}`);
+                if (sgcFirmaDatos(leido) !== sgcFirmaDatos(archivo)) throw new Error('La verificación del archivo falló. No se modificó nada del período actual.');
+                await guardarValorFirebase(`periodosArchivados/${claveActual}/meta/verificado`, true);
+                informar('4/5 Respaldando las entregas…');
+                await sgcRespaldarEntregasAntesDeReiniciar(actual);
+                cambios[`configuracion/periodos/${claveActual}`] = { nombre: actual, estado: 'cerrado', creadoEn: texto(cfgPeriodos[claveActual]?.creadoEn || cfgPeriodoActivo?.activadoEn) || ahora, cerradoEn: ahora, archivado: true };
+                SGC_NODOS_REINICIO_PERIODO.forEach(n => { cambios[n] = null; });
+                if (pasarNomina) alumnos.forEach(e => { cambios[`${rutaEstudiantes}/${e.cedula}/periodoId`] = nombreNuevo; });
+            }
+            informar(actual ? '5/5 Activando el período nuevo y reiniciando notas…' : 'Activando el período…');
+            cambios[`configuracion/periodos/${claveNueva}`] = { nombre: nombreNuevo, estado: 'activo', creadoEn: ahora };
+            cambios['configuracion/periodoActivo'] = { nombre: nombreNuevo, activadoEn: ahora };
+            await guardarActualizacionMultipleFirebase(cambios);
+            cfgPeriodos = { ...cfgPeriodos, ...Object.fromEntries(Object.entries(cambios).filter(([k]) => k.startsWith('configuracion/periodos/')).map(([k, v]) => [k.split('/')[2], v])) };
+            cfgPeriodoActivo = cambios['configuracion/periodoActivo'];
+            try { await registrarAuditoria('periodo_nuevo', actual ? `Período ${actual} cerrado y archivado; período activo: ${nombreNuevo}` : `Período activo: ${nombreNuevo}`); } catch (_) {}
+            informar('Actualizando la pantalla…');
+            await sgcRecargarDatosDocente();
+            return { actual, nuevo: nombreNuevo, estudiantesArchivados: alumnos.length };
+        }
+        function abrirAsistentePeriodoNuevo() {
+            if (SGC_CONSULTA) { alert('Vuelve primero al período activo.'); return; }
+            if (!esSesionDocenteFirebase()) return;
+            document.getElementById('sgc-asistente-periodo')?.remove();
+            const actual = texto(cfgPeriodoActivo?.nombre).trim();
+            const capa = document.createElement('div'); capa.id = 'sgc-asistente-periodo'; capa.setAttribute('role', 'dialog'); capa.setAttribute('aria-modal', 'true'); capa.setAttribute('aria-label', 'Nuevo período académico');
+            capa.style.cssText = 'position:fixed;inset:0;z-index:100002;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif';
+            const caja = document.createElement('div'); caja.style.cssText = 'background:#fff;color:#0f172a;border-radius:14px;max-width:520px;width:100%;max-height:92vh;overflow:auto;padding:22px;box-shadow:0 20px 50px rgba(0,0,0,.35)';
+            const h = document.createElement('h2'); h.textContent = '➕ Nuevo período académico'; h.style.cssText = 'font-size:18px;font-weight:700;margin:0 0 8px';
+            caja.appendChild(h);
+            const p = document.createElement('p'); p.style.cssText = 'font-size:13px;color:#334155;margin:0 0 10px;line-height:1.45';
+            p.textContent = actual
+                ? `Se cerrará el período ${actual}: primero se guarda una copia verificada (nómina, notas, evaluaciones, solicitudes, configuración de insumos, fórmula, trimestres y horario) que podrás consultar en solo lectura. Después se reinician las notas, entregas y habilitaciones y se activa el período nuevo. La asistencia no se borra.`
+                : 'Se registrará y activará el primer período académico.';
+            caja.appendChild(p);
+            const lab = document.createElement('label'); lab.textContent = 'Nombre del nuevo período (AAAA-AAAA)'; lab.style.cssText = 'display:block;font-size:12px;font-weight:700;color:#475569;margin:6px 0 4px'; lab.htmlFor = 'sgc-periodo-nuevo-nombre';
+            const inp = document.createElement('input'); inp.type = 'text'; inp.id = 'sgc-periodo-nuevo-nombre'; inp.placeholder = 'Ej. 2027-2028'; inp.maxLength = 9; inp.autocomplete = 'off';
+            inp.style.cssText = 'width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;box-sizing:border-box';
+            caja.append(lab, inp);
+            let chkNomina = null;
+            if (actual) {
+                const l2 = document.createElement('label'); l2.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin:12px 0 0;font-size:13px';
+                chkNomina = document.createElement('input'); chkNomina.type = 'checkbox'; chkNomina.checked = true; chkNomina.id = 'sgc-periodo-pasar-nomina';
+                const s2 = document.createElement('span'); s2.textContent = 'Pasar la nómina actual al período nuevo (los estudiantes no se borran; si lo desmarcas quedan solo en el período anterior).';
+                l2.append(chkNomina, s2); caja.appendChild(l2);
+            }
+            let chkConfirmo = null;
+            if (actual) {
+                const l3 = document.createElement('label'); l3.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;font-size:13px;color:#7f1d1d';
+                chkConfirmo = document.createElement('input'); chkConfirmo.type = 'checkbox'; chkConfirmo.id = 'sgc-periodo-confirmo';
+                const s3 = document.createElement('span'); s3.textContent = 'Entiendo que se reiniciarán las notas, entregas y habilitaciones del período actual (quedan en el archivo y el respaldo de entregas).';
+                l3.append(chkConfirmo, s3); caja.appendChild(l3);
+            }
+            const progreso = document.createElement('p'); progreso.setAttribute('role', 'status'); progreso.id = 'sgc-periodo-progreso'; progreso.style.cssText = 'font-size:12px;color:#334155;margin:12px 0 0;min-height:16px;white-space:pre-line';
+            const error = document.createElement('p'); error.setAttribute('role', 'alert'); error.id = 'sgc-periodo-error'; error.style.cssText = 'font-size:12px;color:#b91c1c;margin:6px 0 0;min-height:16px';
+            const fila = document.createElement('div'); fila.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:14px';
+            const bCancelar = document.createElement('button'); bCancelar.type = 'button'; bCancelar.textContent = 'Cancelar'; bCancelar.style.cssText = 'padding:8px 14px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;color:#334155;font:600 13px system-ui,sans-serif;cursor:pointer';
+            const bCrear = document.createElement('button'); bCrear.type = 'button'; bCrear.id = 'sgc-periodo-crear'; bCrear.textContent = actual ? 'Cerrar período y crear el nuevo' : 'Crear período'; bCrear.style.cssText = 'padding:8px 16px;border:0;border-radius:10px;background:#0369a1;color:#fff;font:700 13px system-ui,sans-serif;cursor:pointer';
+            bCancelar.addEventListener('click', () => capa.remove());
+            bCrear.addEventListener('click', async () => {
+                error.textContent = '';
+                const nombre = inp.value.trim();
+                const err = sgcPeriodoNombreValido(nombre); if (err) { error.textContent = err; return; }
+                if (actual && !chkConfirmo.checked) { error.textContent = 'Marca la casilla de confirmación para continuar.'; return; }
+                bCrear.disabled = true; bCancelar.disabled = true; inp.disabled = true;
+                try {
+                    const r = await sgcEjecutarNuevoPeriodo({ nombreNuevo: nombre, pasarNomina: chkNomina ? chkNomina.checked : true, informar: m => { progreso.textContent = m; } });
+                    capa.remove();
+                    alert(`✅ Período ${r.nuevo} activo.` + (r.actual ? `\n\nEl período ${r.actual} quedó archivado (${r.estudiantesArchivados} estudiante(s)) y se puede consultar en solo lectura.` : '') + '\n\nPendiente: configura las fechas de los trimestres y el máximo de solicitudes de recuperación del período nuevo.');
+                } catch (e) {
+                    console.error('[PERIODO]', e);
+                    error.textContent = String(e?.message || e);
+                    progreso.textContent = '';
+                    bCrear.disabled = false; bCancelar.disabled = false; inp.disabled = false;
+                }
+            });
+            fila.append(bCancelar, bCrear); caja.append(progreso, error, fila); capa.appendChild(caja); document.body.appendChild(capa);
+            inp.focus();
+        }
+
         async function guardarPeriodoActivo() {
+            if (SGC_CONSULTA) { alert('Vuelve primero al período activo.'); return; }
             const nombre = document.getElementById('cfg-periodo-nombre').value.trim();
             if (!nombre) { alert('Escribe el nombre del período (ej. 2025-2026).'); return; }
+            const periodoPrevio = texto(cfgPeriodoActivo?.nombre).trim();
+            if (periodoPrevio && periodoPrevio !== nombre && !confirm(`Esto SOLO cambia el nombre del período activo ("${periodoPrevio}" → "${nombre}"): no archiva ni reinicia notas, y los estudiantes asignados a "${periodoPrevio}" dejarán de verse.\n\nPara iniciar un nuevo año lectivo usa «➕ Nuevo período», que conserva el archivo del anterior.\n\n¿Continuar solo con el cambio de nombre?`)) return;
             const maximoDelMismoPeriodo = cfgPeriodoActivo?.nombre === nombre
                 ? nptNormalizarMaximoSolicitudesRecuperacion(cfgPeriodoActivo.maxSolicitudesRecuperacionAnuales)
                 : null;
@@ -14529,7 +14847,13 @@ video {
             resolverTrimestresDelPeriodo(); // los trimestres dependen del período: se recalculan al cambiarlo
             const authOk = await ensureAuth();
             if (authOk) {
-                try { await guardarValorFirebase('configuracion/periodoActivo', registro); await registrarAuditoria('periodo_activo', `Período activo: ${nombre}`); }
+                try {
+                    await guardarValorFirebase('configuracion/periodoActivo', registro); await registrarAuditoria('periodo_activo', `Período activo: ${nombre}`);
+                    const actualizacion = { [`configuracion/periodos/${sanitizarClave(nombre)}`]: { nombre, estado: 'activo', creadoEn: registro.activadoEn } };
+                    if (periodoPrevio && sanitizarClave(periodoPrevio) !== sanitizarClave(nombre) && cfgPeriodos[sanitizarClave(periodoPrevio)] && !cfgPeriodos[sanitizarClave(periodoPrevio)].archivado) actualizacion[`configuracion/periodos/${sanitizarClave(periodoPrevio)}`] = null;
+                    try { await guardarActualizacionMultipleFirebase(actualizacion); cfgPeriodos = { ...cfgPeriodos }; Object.entries(actualizacion).forEach(([k, v]) => { const c = k.split('/')[2]; if (v === null) delete cfgPeriodos[c]; else cfgPeriodos[c] = v; }); }
+                    catch (eCat) { console.warn('[PERIODO] No se pudo actualizar el catálogo:', eCat?.message || eCat); }
+                }
                 catch(e) { console.error(e); alert('Error al guardar el período.'); return; }
             }
             await cargarMaxSolicitudesRecuperacionPeriodoActivo();
@@ -14642,7 +14966,7 @@ video {
                     <input type="number" min="0" max="100" step="0.1" id="cfg-formula-examen" value="${pesoExamen}" class="w-20 px-2 py-1 border rounded text-xs" onchange="actualizarSumaFormula()">
                     <span class="text-xs text-slate-500">%</span>
                 </div>
-                <p class="text-[11px] text-slate-500">Los 4 insumos (Cuaderno, Libro, Talleres, Tarea) valen en conjunto <strong id="cfg-formula-insumos-pct">${(100 - pesoExamen).toFixed(1)}</strong>% — siempre repartido a partes iguales entre ellos.</p>`;
+                <p class="text-[11px] text-slate-500">Los insumos activos (de 4 a 8, según lo que actives en cada curso, paralelo y trimestre) valen en conjunto <strong id="cfg-formula-insumos-pct">${(100 - pesoExamen).toFixed(1)}</strong>%, repartido en partes iguales entre ellos. Ejemplo con 5 insumos: (n1 + n2 + n3 + n4 + n5) ÷ 5 × <span id="cfg-formula-ej-ins">${(100 - pesoExamen).toFixed(1)}</span>% + Examen × <span id="cfg-formula-ej-exa">${pesoExamen.toFixed(1)}</span>%.</p>`;
             actualizarSumaFormula();
         }
         function actualizarSumaFormula() {
@@ -14651,6 +14975,9 @@ video {
             const pesoExamen = isNaN(v) ? 0 : Math.max(0, Math.min(100, v));
             const insumosEl = document.getElementById('cfg-formula-insumos-pct');
             if (insumosEl) insumosEl.textContent = (100 - pesoExamen).toFixed(1);
+            const ejIns = document.getElementById('cfg-formula-ej-ins'), ejExa = document.getElementById('cfg-formula-ej-exa');
+            if (ejIns) ejIns.textContent = (100 - pesoExamen).toFixed(1);
+            if (ejExa) ejExa.textContent = pesoExamen.toFixed(1);
         }
         async function guardarFormulaPromedio() {
             const input = document.getElementById('cfg-formula-examen');
@@ -14666,18 +14993,18 @@ video {
                 try { await guardarValorFirebase('configuracion/formulaPromedio', formula); await registrarAuditoria('formula_promedio', `Fórmula guardada: Examen ${pesoExamen}% + Insumos ${(100-pesoExamen).toFixed(1)}%`); }
                 catch(e) { console.error(e); alert('Error al guardar la fórmula.'); return; }
             }
-            alert(`✅ Fórmula guardada: Examen ${pesoExamen}% + Promedio de Insumos ${(100-pesoExamen).toFixed(1)}%.`);
+            alert(`✅ Fórmula guardada: Examen ${pesoExamen}% + Promedio de insumos ${(100-pesoExamen).toFixed(1)}%.`);
             renderCuadroGeneral();
         }
         function restablecerFormulaPromedio() {
-            if (!confirm('¿Restablecer a la fórmula por defecto (Examen 30% + Insumos 70% equitativo)?')) return;
+            if (!confirm('¿Restablecer a la fórmula por defecto (Examen 30 % + Insumos 70 %, repartido en partes iguales entre los insumos activos)?')) return;
             cfgFormulaPromedio = { ...FORMULA_DEFECTO };
             (async () => {
                 const authOk = await ensureAuth();
                 if (authOk) { try { await guardarValorFirebase('configuracion/formulaPromedio', FORMULA_DEFECTO); await registrarAuditoria('formula_promedio', 'Restablecida a fórmula por defecto (30/70)'); } catch(e) {} }
                 renderTabConfiguracion();
                 renderCuadroGeneral();
-                alert('Fórmula restablecida a: Examen 30% + Insumos 70% equitativo.');
+                alert('Fórmula restablecida a: Examen 30 % + Insumos 70 %, repartido en partes iguales entre los insumos activos.');
             })();
         }
 
