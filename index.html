@@ -2358,6 +2358,9 @@ video {
                 <span class="font-semibold">Filtrar por:</span>
                 <select id="select-filtro-curso" onchange="cambiarFiltro()" class="px-3 py-2 bg-slate-50 border rounded-lg text-sm"></select>
                 <select id="select-filtro-paralelo" onchange="cambiarFiltro()" class="px-3 py-2 bg-slate-50 border rounded-lg text-sm"></select>
+                <label id="filtro-materia-docente" class="hidden flex items-center gap-2 text-sm font-semibold text-indigo-700">📚 Materia
+                    <select id="select-filtro-materia" onchange="sgcMatCambiar(this.value)" class="px-3 py-2 bg-indigo-50 border border-indigo-200 rounded-lg text-sm font-semibold text-indigo-800" aria-label="Materia"></select>
+                </label>
             </div>
 
             <!-- Tabs -->
@@ -2550,6 +2553,14 @@ video {
                                 <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Estado actual</label>
                                 <div id="cfg-periodo-estado" class="px-3 py-2 bg-white border rounded-lg text-sm text-slate-500">—</div>
                             </div>
+                        </div>
+                        <div id="cfg-materias-bloque" class="mb-3 bg-indigo-50/60 border border-indigo-100 rounded-xl p-3">
+                            <div class="flex items-center justify-between flex-wrap gap-2 mb-1">
+                                <h5 class="font-bold text-xs text-slate-600 uppercase">📚 Materias (proceso de notas independiente por materia)</h5>
+                                <button type="button" id="btn-activar-materias" onclick="sgcMatAbrirAsistenteMigracion()" class="hidden bg-indigo-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-indigo-700">Activar varias materias</button>
+                            </div>
+                            <div id="cfg-materias-estado"></div>
+                            <p class="text-[11px] text-slate-400 mt-1">Las materias salen del horario. Con las materias activadas, cada una tiene sus propios insumos, exámenes, notas, habilitaciones y entregas, con la misma fórmula de promedio.</p>
                         </div>
                         <div id="cfg-periodos-bloque" class="mb-3">
                             <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
@@ -2856,6 +2867,11 @@ video {
 
             <section class="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-3" aria-label="Filtros de evaluaciones">
                 <p class="text-xs font-bold text-slate-700 mb-2">Ver evaluaciones</p>
+                <div id="npt-estudiante-materia-bloque" class="hidden mb-2">
+                    <label class="text-[11px] font-semibold text-indigo-700">📚 Materia
+                        <select id="npt-estudiante-filtro-materia" onchange="sgcMatCambiar(this.value)" class="mt-1 w-full border border-indigo-300 rounded-lg px-3 py-2 text-sm bg-white font-semibold"></select>
+                    </label>
+                </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <label class="text-[11px] font-semibold text-slate-600">Trimestre
                         <select id="npt-estudiante-filtro-trimestre" onchange="cambiarFiltroEvaluacionEstudiante()" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"></select>
@@ -3614,6 +3630,7 @@ video {
         }
 
         function asignaturasReporteCurso(curso, paralelo) {
+            if (SGC_MAT_ESTADO?.activo && SGC_MAT_ACTUAL) return SGC_MAT_ACTUAL;   // con materias activas el reporte es de la materia vigente
             const asignaturas = [...new Set((horarioDocente || []).filter(x => x.curso === curso && x.paralelo === paralelo).map(x => texto(x.asignatura).trim()).filter(Boolean))];
             return asignaturas.join(' / ') || 'No especificada en el horario';
         }
@@ -4040,6 +4057,247 @@ video {
             }
         }
 
+        // ==================== MATERIAS: capa de rutas por materia ====================
+        // Cada materia tiene su propio proceso de notas. La materia se inserta en la ruta FÍSICA de Firebase:
+        //   por estudiante:      {raíz}/{cédula}/{materia}/…           (nptNotas, nptEvaluacionesIA, nptArchivos, …)
+        //   por curso/paralelo:  {raíz}/{curso}/{paralelo}/{materia}/… (nptConfig, nptExamenes, habilitaciones, …)
+        // El resto del programa sigue usando rutas LÓGICAS (sin materia): esta capa las traduce con la materia
+        // vigente al leer, escribir, borrar y escuchar, y devuelve los datos con la misma forma de siempre.
+        // Estado: sgcMaterias = { activo:true, defecto, idDefecto, migradoEn }. Sin ese nodo (o con activo:false) la
+        // capa queda inactiva y el sistema funciona exactamente como antes de las materias.
+        // Reglas de uso: leer/escribir con { fisico:true } accede al árbol completo (todas las materias);
+        // una lectura sin materia (p. ej. 'nptNotas') devuelve solo la materia vigente; borrar un nodo superior
+        // (p. ej. 'nptNotas' = null) borra todas las materias. Autor del sistema: Mgt. César Godoy R.
+        const SGC_MAT_DEFECTO = 'Informática Aplicada';
+        const SGC_MAT_RAICES = {
+            nptNotas: 1, nptEvaluacionesIA: 1, nptArchivos: 1, nptArchivosMeta: 1, nptExamenBloqueos: 1,
+            nptObservacionesDevolucion: 1, nptSolicitudesRecuperacion: 1, nptSolicitudesRecuperacionExpiradas: 1,
+            nptConfig: 2, nptExamenes: 2, nptExamenesRecuperacion: 2, nptInsumoPreguntas: 2, nptRubricas: 2,
+            nptSupletorioPreguntas: 2, nptSupletorioConfig: 2, nptHabilitacionEstudiantes: 2,
+            nptExamenHabilitacionEstudiantes: 2, nptExamenRecuperacionHabilitacionEstudiantes: 2,
+            nptInsumoHabilitacionEstudiantes: 2, nptInsumoRecuperacionHabilitacionEstudiantes: 2,
+            nptSupletorioHabilitacionEstudiantes: 2
+        };
+        let SGC_MAT_ESTADO = null;   // null = aún no se conoce; { activo, defecto, ... }
+        let SGC_MAT_PROMESA = null;
+        let SGC_MAT_ACTUAL = '';     // nombre de la materia vigente
+
+        function sgcMatPartes(ruta) { return String(ruta || '').split('?')[0].split('/').filter(Boolean); }
+        function sgcMatEsRaiz(ruta) { return Object.prototype.hasOwnProperty.call(SGC_MAT_RAICES, sgcMatPartes(ruta)[0]); }
+        function sgcMatNombreVigente() { return SGC_MAT_ACTUAL || SGC_MAT_ESTADO?.defecto || SGC_MAT_DEFECTO; }
+        function sgcMatId(nombre) { return sanitizarClave(nombre || sgcMatNombreVigente()); }
+
+        async function sgcMatCargarEstado(forzar = false) {
+            if (SGC_MAT_ESTADO && !forzar) return SGC_MAT_ESTADO;
+            if (!SGC_MAT_PROMESA || forzar) {
+                SGC_MAT_PROMESA = (async () => {
+                    let valor = null;
+                    try { valor = await sgcLeerFisico('sgcMaterias'); }
+                    catch (e) {
+                        // Reglas antiguas (sin el nodo): el sistema sigue en el modo de una sola materia.
+                        if (!(Number(e?.status) === 401 || Number(e?.status) === 403 || /permission.?denied/i.test(String(e?.message || '')))) throw e;
+                        if (!_authIdentity?.uid) throw e;   // sin sesión no se concluye nada (y no se guarda en memoria)
+                        valor = null;
+                    }
+                    SGC_MAT_ESTADO = { activo: !!(valor && valor.activo === true), defecto: texto(valor?.defecto) || SGC_MAT_DEFECTO, migradoEn: valor?.migradoEn || null };
+                    return SGC_MAT_ESTADO;
+                })().finally(() => { SGC_MAT_PROMESA = null; });
+            }
+            return await SGC_MAT_PROMESA;
+        }
+        // Traduce una ruta lógica a la física. null = la ruta no depende de la materia (o la capa está inactiva).
+        function sgcMatTraducir(ruta, opciones) {
+            if (opciones?.fisico || !SGC_MAT_ESTADO?.activo) return null;
+            const p = sgcMatPartes(ruta);
+            if (!Object.prototype.hasOwnProperty.call(SGC_MAT_RAICES, p[0])) return null;
+            const d = SGC_MAT_RAICES[p[0]], mat = sgcMatId(opciones?.materia);
+            const q = String(ruta).includes('?') ? '?' + String(ruta).split('?').slice(1).join('?') : '';
+            if (p.length >= d + 1) return { ruta: p.slice(0, d + 1).concat([mat], p.slice(d + 1)).join('/') + q, nivel: 0, mat };
+            return { ruta: p.join('/') + q, nivel: d + 2 - p.length, mat };
+        }
+        // De un árbol que contiene la materia en el nivel "nivel", devuelve la rebanada de esa materia.
+        function sgcMatRebanar(valor, nivel, mat) {
+            if (valor === null || valor === undefined) return null;
+            if (nivel <= 0) return valor;
+            if (typeof valor !== 'object') return null;
+            if (nivel === 1) { const x = valor[mat]; return x === undefined ? null : x; }
+            const salida = {}; let n = 0;
+            for (const k of Object.keys(valor)) { const s = sgcMatRebanar(valor[k], nivel - 1, mat); if (s !== null && s !== undefined) { salida[k] = s; n++; } }
+            return n ? salida : null;
+        }
+
+        // ---- Lista y selección de la materia ----
+        function sgcMatLista() {
+            const esDocente = esSesionDocenteFirebase();
+            const est = esDocente ? null : estudianteActual;
+            if (!esDocente && !est) return [SGC_MAT_ESTADO?.defecto || SGC_MAT_DEFECTO];
+            const mapa = new Map();
+            (horarioDocente || []).forEach(x => {
+                if (est && (x.curso !== est.curso || x.paralelo !== est.paralelo)) return;
+                const n = texto(x.asignatura).trim();
+                if (n) mapa.set(sanitizarClave(n), n);
+            });
+            const defecto = SGC_MAT_ESTADO?.defecto || SGC_MAT_DEFECTO;
+            if (!mapa.size || !est) { if (!mapa.has(sanitizarClave(defecto))) mapa.set(sanitizarClave(defecto), defecto); }
+            return [...mapa.values()].sort((a, b) => a.localeCompare(b, 'es'));
+        }
+        function sgcMatClavePreferencia() { return 'sgcMateriaActual:' + (typeof firebaseConfig !== 'undefined' ? firebaseConfig.projectId : ''); }
+        function sgcMatAsegurarSeleccion() {
+            const lista = sgcMatLista();
+            if (!lista.some(m => sanitizarClave(m) === sanitizarClave(SGC_MAT_ACTUAL))) {
+                let guardada = ''; try { guardada = localStorage.getItem(sgcMatClavePreferencia()) || ''; } catch (_) {}
+                SGC_MAT_ACTUAL = lista.find(m => sanitizarClave(m) === sanitizarClave(guardada)) || lista[0];
+            }
+            return SGC_MAT_ACTUAL;
+        }
+        function sgcMatPoblarSelectores() {
+            const activo = !!SGC_MAT_ESTADO?.activo;
+            if (activo) sgcMatAsegurarSeleccion();
+            const lista = activo ? sgcMatLista() : [];
+            const opciones = lista.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
+            const docente = document.getElementById('select-filtro-materia');
+            if (docente) { docente.innerHTML = opciones; docente.value = SGC_MAT_ACTUAL; document.getElementById('filtro-materia-docente')?.classList.toggle('hidden', !activo); }
+            const alumno = document.getElementById('npt-estudiante-filtro-materia');
+            if (alumno) { alumno.innerHTML = opciones; alumno.value = SGC_MAT_ACTUAL; document.getElementById('npt-estudiante-materia-bloque')?.classList.toggle('hidden', !activo || lista.length < 2); }
+            const etiqueta = document.getElementById('npt-materia-vigente-etiqueta');
+            if (etiqueta) etiqueta.textContent = activo ? SGC_MAT_ACTUAL : '';
+        }
+        // Cambia la materia vigente y vuelve a cargar los datos de esa materia.
+        async function sgcMatCambiar(nombre) {
+            if (!SGC_MAT_ESTADO?.activo || !nombre || sanitizarClave(nombre) === sanitizarClave(SGC_MAT_ACTUAL)) { sgcMatPoblarSelectores(); return; }
+            SGC_MAT_ACTUAL = nombre;
+            try { localStorage.setItem(sgcMatClavePreferencia(), nombre); } catch (_) {}
+            sgcMatPoblarSelectores();
+            await sgcMatRecargarContexto();
+        }
+        let _sgcMatRecargando = null;
+        async function sgcMatRecargarContexto() {
+            if (_sgcMatRecargando) { await _sgcMatRecargando.catch(() => {}); }
+            _sgcMatRecargando = (async () => {
+                if (esSesionDocenteFirebase()) {
+                    await (nptInitPromise || iniciarModuloNPT());
+                    sgcRefrescarVistasDocente();
+                    try { renderNPTDocente(); } catch (e) { console.warn('[MATERIA] render NPT:', e?.message || e); }
+                } else if (estudianteActual) {
+                    nptCambioFiltroPromise = null;
+                    cambiarFiltroEvaluacionEstudiante();
+                }
+            })().finally(() => { _sgcMatRecargando = null; });
+            return await _sgcMatRecargando;
+        }
+        // Si el horario llega después de cargar los datos y la materia vigente cambia, se recarga.
+        function sgcMatAlCambiarHorario() {
+            if (!SGC_MAT_ESTADO?.activo) return;
+            const antes = sanitizarClave(SGC_MAT_ACTUAL);
+            sgcMatPoblarSelectores();
+            if (antes && antes !== sanitizarClave(SGC_MAT_ACTUAL) && nptInicializado) sgcMatRecargarContexto().catch(e => console.warn('[MATERIA] recarga:', e?.message || e));
+        }
+
+        // ---- Migración: de una sola materia a varias ----
+        async function sgcLeerClavesFisico(ruta) {
+            const d = await fetchFirebase(rtdbRestUrl(ruta) + '?shallow=true');
+            return d && typeof d === 'object' ? Object.keys(d) : [];
+        }
+        async function sgcMatCopiar(valor, destino) {
+            const grande = valor !== null && typeof valor === 'object' && JSON.stringify(valor).length > 6e6;
+            if (!grande) { await sgcEscribirFisico(destino, valor); return; }
+            for (const [k, v] of Object.entries(valor)) await sgcMatCopiar(v, destino + '/' + k);
+        }
+        // Mueve cada dato antiguo de "base/{k}" a "base/{materia}/{k}": copia, verifica la copia y solo entonces borra el original.
+        // Es repetible: si se interrumpe, al volver a ejecutarla continúa con lo que falte.
+        async function sgcMatMoverNivel(base, mat, resumen) {
+            const claves = (await sgcLeerClavesFisico(base)).filter(k => k !== mat);
+            for (const k of claves) {
+                const valor = await sgcLeerFisico(`${base}/${k}`);
+                if (valor === null || valor === undefined) { await sgcBorrarFisico(`${base}/${k}`); continue; }
+                const destino = `${base}/${mat}/${k}`;
+                await sgcMatCopiar(valor, destino);
+                const leido = await sgcLeerFisico(destino);
+                if (sgcFirmaDatos(leido) !== sgcFirmaDatos(valor)) throw new Error(`La verificación de la copia falló en ${destino}. No se borró nada del original.`);
+                await sgcBorrarFisico(`${base}/${k}`);
+                resumen.movidos++;
+            }
+        }
+        async function sgcMatMigrar({ nombreDefecto = SGC_MAT_DEFECTO, informar = () => {} } = {}) {
+            if (SGC_CONSULTA) throw new Error('Vuelve primero al período activo.');
+            if (!esSesionDocenteFirebase() || !(await ensureAuth())) throw new Error('Inicia sesión como docente para activar las materias.');
+            nombreDefecto = texto(nombreDefecto).trim() || SGC_MAT_DEFECTO;
+            const mat = sanitizarClave(nombreDefecto);
+            const actual = await sgcMatCargarEstado(true).catch(() => null);
+            if (actual?.activo) throw new Error('Las materias ya están activadas.');
+            informar('Comprobando que las reglas nuevas de Firebase están publicadas…');
+            try { await sgcEscribirFisico('sgcMaterias/sonda', new Date().toISOString()); await sgcBorrarFisico('sgcMaterias/sonda'); }
+            catch (e) { throw new Error('Firebase no permite guardar el estado de materias. Publica primero las reglas nuevas (reglas_firebase_rtdb.json) y vuelve a intentarlo. Detalle: ' + (e?.message || e)); }
+            const resumen = { movidos: 0 };
+            for (const [raiz, d] of Object.entries(SGC_MAT_RAICES)) {
+                informar(`Moviendo ${raiz}… (${resumen.movidos} datos movidos)`);
+                const primeros = await sgcLeerClavesFisico(raiz);
+                for (const k1 of primeros) {
+                    if (d === 1) await sgcMatMoverNivel(`${raiz}/${k1}`, mat, resumen);
+                    else for (const pv of await sgcLeerClavesFisico(`${raiz}/${k1}`)) await sgcMatMoverNivel(`${raiz}/${k1}/${pv}`, mat, resumen);
+                }
+            }
+            informar('Activando las materias…');
+            const estado = { activo: true, defecto: nombreDefecto, idDefecto: mat, migradoEn: new Date().toISOString(), version: 1, datosMovidos: resumen.movidos };
+            await sgcEscribirFisico('sgcMaterias', estado);
+            const leido = await sgcLeerFisico('sgcMaterias');
+            if (!leido || leido.activo !== true) throw new Error('No se pudo confirmar la activación de las materias.');
+            SGC_MAT_ESTADO = { activo: true, defecto: nombreDefecto, migradoEn: estado.migradoEn };
+            try { await registrarAuditoria('materias_activadas', `Materias activadas; los datos existentes pasaron a «${nombreDefecto}» (${resumen.movidos} bloques movidos).`); } catch (_) {}
+            return resumen;
+        }
+        function sgcMatRenderEstadoConfig() {
+            const cont = document.getElementById('cfg-materias-estado');
+            if (!cont) return;
+            const activo = !!SGC_MAT_ESTADO?.activo;
+            const lista = sgcMatLista();
+            cont.textContent = '';
+            const t = document.createElement('p'); t.className = 'text-xs ' + (activo ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold');
+            t.textContent = activo ? `🟢 Varias materias activadas. Datos anteriores en «${SGC_MAT_ESTADO.defecto}». Materias del horario: ${lista.join(' · ')}.` : '🟡 Modo de una sola materia. Actívalo cuando hayas publicado las reglas nuevas de Firebase.';
+            cont.appendChild(t);
+            const b = document.getElementById('btn-activar-materias'); if (b) b.classList.toggle('hidden', activo || !esSesionDocenteFirebase());
+        }
+        function sgcMatAbrirAsistenteMigracion() {
+            if (SGC_CONSULTA) { alert('Vuelve primero al período activo.'); return; }
+            if (!esSesionDocenteFirebase()) return;
+            document.getElementById('sgc-asistente-materias')?.remove();
+            const capa = document.createElement('div'); capa.id = 'sgc-asistente-materias'; capa.setAttribute('role', 'dialog'); capa.setAttribute('aria-modal', 'true'); capa.setAttribute('aria-label', 'Activar varias materias');
+            capa.style.cssText = 'position:fixed;inset:0;z-index:100002;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif';
+            const caja = document.createElement('div'); caja.style.cssText = 'background:#fff;color:#0f172a;border-radius:14px;max-width:540px;width:100%;max-height:92vh;overflow:auto;padding:22px;box-shadow:0 20px 50px rgba(0,0,0,.35)';
+            const h = document.createElement('h2'); h.textContent = '📚 Activar varias materias'; h.style.cssText = 'font-size:18px;font-weight:700;margin:0 0 8px';
+            const p = document.createElement('p'); p.style.cssText = 'font-size:13px;color:#334155;margin:0 0 10px;line-height:1.45';
+            p.textContent = 'Cada materia tendrá su propio proceso de notas, insumos, exámenes, habilitaciones y entregas. Las notas y configuraciones que ya existen pasarán a la materia que indiques abajo. Cada dato se copia, se verifica y solo entonces se borra el original; si se interrumpe, puedes repetir el proceso.';
+            const lab = document.createElement('label'); lab.textContent = 'Materia a la que pertenecen los datos actuales'; lab.style.cssText = 'display:block;font-size:12px;font-weight:700;color:#475569;margin:6px 0 4px'; lab.htmlFor = 'sgc-materia-defecto';
+            const inp = document.createElement('input'); inp.type = 'text'; inp.id = 'sgc-materia-defecto'; inp.value = SGC_MAT_DEFECTO; inp.maxLength = 80;
+            inp.style.cssText = 'width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;box-sizing:border-box';
+            const mk = (id, txt) => { const l = document.createElement('label'); l.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;font-size:13px'; const c = document.createElement('input'); c.type = 'checkbox'; c.id = id; const s = document.createElement('span'); s.textContent = txt; l.append(c, s); return [l, c]; };
+            const [l1, c1] = mk('sgc-mat-chk-reglas', 'Ya publiqué las reglas nuevas de Firebase (reglas_firebase_rtdb.json).');
+            const [l2, c2] = mk('sgc-mat-chk-quieto', 'Ningún estudiante está usando el sistema en este momento.');
+            const progreso = document.createElement('p'); progreso.setAttribute('role', 'status'); progreso.style.cssText = 'font-size:12px;color:#475569;margin:12px 0 0;min-height:16px';
+            const error = document.createElement('p'); error.setAttribute('role', 'alert'); error.style.cssText = 'font-size:12px;color:#b91c1c;margin:6px 0 0;display:none';
+            const fila = document.createElement('div'); fila.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap';
+            const cancelar = document.createElement('button'); cancelar.type = 'button'; cancelar.textContent = 'Cancelar'; cancelar.style.cssText = 'padding:8px 14px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;font-weight:700;cursor:pointer';
+            const ok = document.createElement('button'); ok.type = 'button'; ok.id = 'sgc-mat-confirmar'; ok.textContent = 'Activar materias'; ok.style.cssText = 'padding:8px 14px;border-radius:10px;border:0;background:#059669;color:#fff;font-weight:700;cursor:pointer';
+            cancelar.addEventListener('click', () => capa.remove());
+            ok.addEventListener('click', async () => {
+                error.style.display = 'none';
+                if (!c1.checked || !c2.checked) { error.textContent = 'Marca las dos confirmaciones para continuar.'; error.style.display = 'block'; return; }
+                const nombre = inp.value.trim();
+                if (!nombre) { error.textContent = 'Escribe el nombre de la materia.'; error.style.display = 'block'; return; }
+                ok.disabled = true; cancelar.disabled = true; inp.disabled = true;
+                try {
+                    const r = await sgcMatMigrar({ nombreDefecto: nombre, informar: m => { progreso.textContent = m; } });
+                    progreso.textContent = `Listo: ${r.movidos} bloques de datos pasaron a «${nombre}». Recargando…`;
+                    setTimeout(() => location.reload(), 1500);
+                } catch (e) {
+                    error.textContent = 'No se completó: ' + (e?.message || e) + ' Puedes volver a intentarlo; lo ya movido no se pierde.'; error.style.display = 'block';
+                    ok.disabled = false; cancelar.disabled = false; inp.disabled = false;
+                }
+            });
+            fila.append(cancelar, ok);
+            caja.append(h, p, lab, inp, l1, l2, progreso, error, fila); capa.appendChild(caja); document.body.appendChild(capa); inp.focus();
+        }
+
         /** REST robusto: adjunta ID token cuando existe y, ante 401, renueva
          *  la autenticación y reintenta una sola vez. Esto evita que un token
          *  caducado bloquee una carga de planificación aparentemente correcta. */
@@ -4089,8 +4347,15 @@ video {
 
 
         /** Lee un nodo RTDB. Prioriza SDK (tiempo real), cae a REST. */
-        async function leerValorRutaFirebase(ruta) {
+        async function leerValorRutaFirebase(ruta, opciones) {
             if (SGC_CONSULTA) { const archivado = sgcLecturaArchivada(ruta); if (archivado.hit) return archivado.valor; }
+            if (!opciones?.fisico && sgcMatEsRaiz(ruta)) await sgcMatCargarEstado();
+            const t = sgcMatTraducir(ruta, opciones);
+            if (!t) return await sgcLeerFisico(ruta);
+            const valor = await sgcLeerFisico(t.ruta);
+            return t.nivel ? sgcMatRebanar(valor, t.nivel, t.mat) : valor;
+        }
+        async function sgcLeerFisico(ruta) {
             if (database) {
                 try {
                     const snap = await database.ref(ruta).once('value');
@@ -4106,11 +4371,25 @@ video {
          * Aplica una actualización multipath RTDB en una sola operación.
          * La actualización es atómica: se aplican todas las rutas o ninguna.
          */
-        async function guardarActualizacionMultipleFirebase(actualizaciones) {
+        async function guardarActualizacionMultipleFirebase(actualizaciones, opciones) {
             await exigirSesionFirebase();
             if(!actualizaciones||typeof actualizaciones!=='object'||!Object.keys(actualizaciones).length) {
                 throw new Error('La actualización no contiene rutas para guardar.');
             }
+            if (!opciones?.fisico) {
+                if (Object.keys(actualizaciones).some(sgcMatEsRaiz)) await sgcMatCargarEstado();
+                const traducidas = {};
+                for (const [clave, valor] of Object.entries(actualizaciones)) {
+                    const t = sgcMatTraducir(clave, opciones);
+                    if (!t) traducidas[clave] = valor;
+                    else if (t.nivel) { if (valor !== null) throw new Error('Escritura sin materia no permitida en "' + clave + '".'); traducidas[clave] = null; }
+                    else traducidas[t.ruta] = valor;
+                }
+                actualizaciones = traducidas;
+            }
+            return await sgcActualizarFisico(actualizaciones);
+        }
+        async function sgcActualizarFisico(actualizaciones) {
             if(database) {
                 try {
                     await database.ref().update(actualizaciones);
@@ -4138,8 +4417,17 @@ video {
         }
 
         /** Escribe (PUT) un nodo RTDB. Prioriza SDK, cae a REST. */
-        async function guardarValorFirebase(ruta, valor) {
+        async function guardarValorFirebase(ruta, valor, opciones) {
             await exigirSesionFirebase();
+            if (!opciones?.fisico && sgcMatEsRaiz(ruta)) await sgcMatCargarEstado();
+            const t = sgcMatTraducir(ruta, opciones);
+            if (t) {
+                if (t.nivel) { if (valor !== null) throw new Error('Escritura sin materia no permitida en "' + ruta + '".'); return await sgcBorrarFisico(t.ruta); }
+                return await sgcEscribirFisico(t.ruta, valor);
+            }
+            return await sgcEscribirFisico(ruta, valor);
+        }
+        async function sgcEscribirFisico(ruta, valor) {
             if (database) {
                 try {
                     await database.ref(ruta).set(valor);
@@ -4156,8 +4444,13 @@ video {
         }
 
         /** Elimina un nodo RTDB. Prioriza SDK, cae a REST. */
-        async function borrarValorFirebase(ruta) {
+        async function borrarValorFirebase(ruta, opciones) {
             await exigirSesionFirebase();
+            if (!opciones?.fisico && sgcMatEsRaiz(ruta)) await sgcMatCargarEstado();
+            const t = sgcMatTraducir(ruta, opciones);
+            return await sgcBorrarFisico(t ? t.ruta : ruta);
+        }
+        async function sgcBorrarFisico(ruta) {
             if (database) {
                 try {
                     await database.ref(ruta).remove();
@@ -4294,6 +4587,24 @@ video {
         // REST streaming usa el ID token Firebase que ya emplean las escrituras.
         // Los listeners del SDK inicializado sin Firebase Auth no heredan ese token.
         function escucharRTDBEnTiempoReal(ruta, aplicar, alError = null) {
+            if (!sgcMatEsRaiz(ruta)) return sgcEscucharFisico(ruta, aplicar, alError);
+            if (!SGC_MAT_ESTADO) {
+                // El estado de materias aún no se conoce: se registra el listener cuando se sepa.
+                let cancelar = null, cancelado = false;
+                sgcMatCargarEstado().then(() => { if (!cancelado) cancelar = escucharRTDBEnTiempoReal(ruta, aplicar, alError); }).catch(e => { try { alError?.(e); } catch (_) {} });
+                return () => { cancelado = true; try { cancelar?.(); } catch (_) {} };
+            }
+            if (!SGC_MAT_ESTADO.activo) return sgcEscucharFisico(ruta, aplicar, alError);
+            // Con materias activas se escucha el nodo que contiene todas las materias y se entrega
+            // solo la rebanada de la materia vigente en el momento de cada cambio.
+            const partes = sgcMatPartes(ruta), d = SGC_MAT_RAICES[partes[0]], largo = Math.min(partes.length, d + 1), resto = partes.slice(largo);
+            return sgcEscucharFisico(partes.slice(0, largo).join('/'), valor => {
+                let x = sgcMatRebanar(valor, d + 2 - largo, sgcMatId());
+                for (const seg of resto) { if (x === null || x === undefined || typeof x !== 'object') { x = null; break; } x = x[seg] ?? null; }
+                aplicar(x);
+            }, alError);
+        }
+        function sgcEscucharFisico(ruta, aplicar, alError = null) {
             // Durante la consulta de un período anterior se ignoran las actualizaciones en vivo (al salir se recarga todo).
             const aplicarOriginal = aplicar;
             aplicar = (...args) => { if (SGC_CONSULTA) return; return aplicarOriginal(...args); };
@@ -4636,6 +4947,7 @@ video {
 
         // ==================== UI Y FILTROS ====================
         function actualizarSelectores() {
+            try { sgcMatPoblarSelectores(); } catch (e) { console.warn('[MATERIA] selectores:', e?.message || e); }
             let cursosSet = new Set(), paralelosSet = new Set();
             estudiantes.forEach(e => { if(e.curso) cursosSet.add(e.curso); });
             if(cursoActual && !cursosSet.has(cursoActual)) cursoActual = "";
@@ -6909,6 +7221,7 @@ video {
             catch(e) { console.warn('[NPT] Lectura delimitada denegada en '+ruta+':',e?.message||e); return null; }
         }
         async function cargarDatosEstudianteNPT(cedula) {
+            await sgcMatCargarEstado(); sgcMatPoblarSelectores();
             const est=estudiantes.find(x=>x.cedula===normalizarCedula(cedula));
             if(!est) throw new Error('No se pudo delimitar la carga NPT al estudiante autenticado.');
             const cursos=nptAliasCurso(est.curso),paralelos=nptAliasParalelo(est.paralelo),cruces=[];
@@ -6962,6 +7275,7 @@ video {
         // Carga selectiva para el aula del estudiante: un trimestre y un tipo de evaluación.
         // Lee rutas hijas de RTDB para evitar transferir los otros trimestres y sus bancos.
         async function cargarDatosEstudianteNPTFiltrado(cedula, filtro = {}) {
+            await sgcMatCargarEstado(); sgcMatPoblarSelectores();
             const est = estudiantes.find(x => x.cedula === normalizarCedula(cedula));
             if (!est) throw new Error('No se pudo delimitar la carga académica al estudiante autenticado.');
             const trimestre = Math.max(1, Math.min(3, Number(filtro.trimestre) || 1));
@@ -7033,6 +7347,8 @@ video {
         }
 
         async function iniciarModuloNPT() {
+            await sgcMatCargarEstado();
+            sgcMatPoblarSelectores();
             if(!esSesionDocenteFirebase()) {
                 const cedula = estudianteActual?.cedula || estudiantes[0]?.cedula || '';
                 if (nptFiltroCargaEstudiante) await cargarDatosEstudianteNPTFiltrado(cedula, nptFiltroCargaEstudiante);
@@ -7350,7 +7666,8 @@ video {
             celularRepAyuda.textContent = estudianteActual.repCelular ? 'Celular registrado; solo lectura.' : 'No hay un celular registrado. Ingresa uno para guardarlo en la ficha.';
             document.getElementById('npt-solicitud-rec-email-est').value = estudianteActual.correo || '';
             const selectAsignatura = document.getElementById('npt-solicitud-rec-asignatura');
-            const asignaturas = [...new Set((horarioDocente || []).filter(x => x.curso === estudianteActual.curso && x.paralelo === estudianteActual.paralelo).map(x => texto(x.asignatura).trim()).filter(Boolean))]
+            const asignaturas = (SGC_MAT_ESTADO?.activo && SGC_MAT_ACTUAL) ? [SGC_MAT_ACTUAL]   // con materias activas la solicitud es de la materia vigente
+                : [...new Set((horarioDocente || []).filter(x => x.curso === estudianteActual.curso && x.paralelo === estudianteActual.paralelo).map(x => texto(x.asignatura).trim()).filter(Boolean))]
                 .sort((a,b) => a.localeCompare(b,'es'));
             const maximoConfigurado = nptMaxSolicitudesRecuperacionConfigurado();
             const materiasConCupo = maximoConfigurado
@@ -13309,6 +13626,7 @@ video {
                 if (opciones.soloEsencialEstudiante && !esSesionDocenteFirebase()) {
                     horarioDocente = Array.isArray(cfg && cfg.horarioDocente) ? cfg.horarioDocente.map(x => ({...x, dia: normalizarDiaHorario(x.dia), bloque: Number(x.bloque || HORARIO_BLOQUES.find(b => b.hora === x.hora)?.id || 0), asignatura: String(x.asignatura || '').trim()})).filter(x => HORARIO_DIAS.includes(x.dia) && x.hora && x.curso && x.paralelo) : [];
                 }
+                try { sgcMatAlCambiarHorario(); } catch (e) { console.warn('[MATERIA] horario:', e?.message || e); }
             } catch(e) {
                 console.warn('No se pudo cargar configuración del sistema:', e);
                 try {
@@ -13975,6 +14293,7 @@ video {
 
         function renderTabConfiguracion() {
             refrescarVistaLogoReporte();
+            try { sgcMatRenderEstadoConfig(); } catch (e) { console.warn('[MATERIA] config:', e?.message || e); }
             const inputNombreInstitucion = document.getElementById('cfg-institucion-nombre');
             const inputDominioInstitucion = document.getElementById('cfg-institucion-dominio');
             if (inputNombreInstitucion) inputNombreInstitucion.value = texto(cfgPerfilInstitucional?.nombre).trim();
@@ -14585,7 +14904,17 @@ video {
                 nptNotas: a.nptNotas, nptEvaluacionesIA: a.nptEvaluacionesIA, nptSolicitudesRecuperacion: a.nptSolicitudesRecuperacion,
                 nptConfig: a.nptConfig, estudiantes: a.estudiantes
             };
-            if (Object.prototype.hasOwnProperty.call(raiz, partes[0])) return { hit: true, valor: bajar(raiz[partes[0]], partes.slice(1)) ?? null };
+            if (Object.prototype.hasOwnProperty.call(raiz, partes[0])) {
+                // Archivos creados con materias activas guardan el árbol físico (con el nivel de materia): se rebana la materia vigente.
+                if (a.meta?.materias === true && Object.prototype.hasOwnProperty.call(SGC_MAT_RAICES, partes[0])) {
+                    const d = SGC_MAT_RAICES[partes[0]], mat = sgcMatId();
+                    const valor = partes.length >= d + 1
+                        ? bajar(raiz[partes[0]], partes.slice(1, d + 1).concat([mat], partes.slice(d + 1)))
+                        : sgcMatRebanar(bajar(raiz[partes[0]], partes.slice(1)), d + 2 - partes.length, mat);
+                    return { hit: true, valor: valor ?? null };
+                }
+                return { hit: true, valor: bajar(raiz[partes[0]], partes.slice(1)) ?? null };
+            }
             if (partes[0] === 'configuracion') {
                 const cfg = {
                     periodoActivo: { nombre: SGC_CONSULTA.nombre, activadoEn: a.meta?.creadoEn || a.meta?.cerradoEn || null },
@@ -14713,7 +15042,7 @@ video {
 
         // ---- Cierre del período actual y creación del nuevo ----
         async function sgcRespaldarEntregasAntesDeReiniciar(periodo) {
-            const [archivos, meta] = await Promise.all([leerValorRutaFirebase('nptArchivos'), leerValorRutaFirebase('nptArchivosMeta')]);
+            const [archivos, meta] = await Promise.all([leerValorRutaFirebase('nptArchivos', { fisico: true }), leerValorRutaFirebase('nptArchivosMeta', { fisico: true })]);
             const hay = (archivos && Object.keys(archivos).length) || (meta && Object.keys(meta).length);
             if (!hay) return 'sin entregas';
             sgcDescargarJSON(`respaldo_entregas_${sanitizarClave(periodo)}_${new Date().toISOString().slice(0, 10)}.json`, { periodo, generado: new Date().toISOString(), nptArchivos: archivos || null, nptArchivosMeta: meta || null });
@@ -14737,12 +15066,12 @@ video {
             if (actual) {
                 informar(`1/5 Leyendo los datos del período ${actual}…`);
                 const [notas, evals, solic, config, formula, horario] = await Promise.all([
-                    leerValorRutaFirebase('nptNotas'), leerValorRutaFirebase('nptEvaluacionesIA'), leerValorRutaFirebase('nptSolicitudesRecuperacion'),
-                    leerValorRutaFirebase('nptConfig'), leerValorRutaFirebase('configuracion/formulaPromedio'), leerValorRutaFirebase('configuracion/horarioDocente')
+                    leerValorRutaFirebase('nptNotas', { fisico: true }), leerValorRutaFirebase('nptEvaluacionesIA', { fisico: true }), leerValorRutaFirebase('nptSolicitudesRecuperacion', { fisico: true }),
+                    leerValorRutaFirebase('nptConfig', { fisico: true }), leerValorRutaFirebase('configuracion/formulaPromedio'), leerValorRutaFirebase('configuracion/horarioDocente')
                 ]);
                 const mapaEst = {}; alumnos.forEach(e => { mapaEst[e.cedula] = { ...e, periodoId: actual }; });
                 const archivo = JSON.parse(JSON.stringify({
-                    meta: { nombre: actual, clave: claveActual, cerradoEn: ahora, creadoEn: texto(cfgPeriodoActivo?.activadoEn) || null, version: 1, estudiantes: alumnos.length },
+                    meta: { nombre: actual, clave: claveActual, cerradoEn: ahora, creadoEn: texto(cfgPeriodoActivo?.activadoEn) || null, version: 1, estudiantes: alumnos.length, ...(SGC_MAT_ESTADO?.activo ? { materias: true } : {}) },
                     estudiantes: mapaEst, nptNotas: notas ?? null, nptEvaluacionesIA: evals ?? null, nptSolicitudesRecuperacion: solic ?? null,
                     nptConfig: config ?? null, formulaPromedio: formula ?? null, trimestres: cfgTrimestres ?? null, horarioDocente: horario ?? null
                 }));
@@ -15250,11 +15579,11 @@ video {
             const authOk = await ensureAuth();
             if (!authOk) return;
             for (const ced of cedulas) {
-                try { await borrarValorFirebase(`nptArchivos/${ced}`); } catch(_) {}
-                try { await borrarValorFirebase(`nptArchivosMeta/${ced}`); } catch(_) {}
-                try { await borrarValorFirebase(`nptNotas/${ced}`); } catch(_) {}
-                try { await borrarValorFirebase(`nptEvaluacionesIA/${ced}`); } catch(_) {}
-                try { await borrarValorFirebase(`nptObservacionesDevolucion/${ced}`); } catch(_) {}
+                try { await borrarValorFirebase(`nptArchivos/${ced}`, { fisico: true }); } catch(_) {}
+                try { await borrarValorFirebase(`nptArchivosMeta/${ced}`, { fisico: true }); } catch(_) {}
+                try { await borrarValorFirebase(`nptNotas/${ced}`, { fisico: true }); } catch(_) {}
+                try { await borrarValorFirebase(`nptEvaluacionesIA/${ced}`, { fisico: true }); } catch(_) {}
+                try { await borrarValorFirebase(`nptObservacionesDevolucion/${ced}`, { fisico: true }); } catch(_) {}
             }
             cedulas.forEach(ced => {
                 delete nptArchivos[ced];
@@ -15359,7 +15688,7 @@ video {
             'nptConfig', 'nptHabilitacionEstudiantes', 'nptExamenHabilitacionEstudiantes',
             'nptExamenRecuperacionHabilitacionEstudiantes', 'nptInsumoRecuperacionHabilitacionEstudiantes',
             'nptExamenes', 'nptInsumoPreguntas', 'nptRubricas', 'nptNotas', 'nptArchivosMeta',
-            'nptEvaluacionesIA', 'nptObservacionesDevolucion', 'auditoria',
+            'nptEvaluacionesIA', 'nptObservacionesDevolucion', 'sgcMaterias', 'auditoria',
             'contadoresEstudiantesIndividuales'
         ];
         async function generarBackupJSON() {
@@ -15377,7 +15706,7 @@ video {
             const errores = [];
             for (const nodo of NODOS_BACKUP) {
                 try {
-                    backup[nodo] = await leerValorRutaFirebase(nodo);
+                    backup[nodo] = await leerValorRutaFirebase(nodo, { fisico: true });   // árbol completo: todas las materias
                 } catch(e) {
                     backup[nodo] = null;
                     errores.push(nodo);
@@ -15413,12 +15742,20 @@ video {
                     return;
                 }
                 const authOk = await ensureAuth();
+                await sgcMatCargarEstado(true).catch(() => {});
+                if (!!backup.sgcMaterias?.activo !== !!SGC_MAT_ESTADO?.activo) {
+                    // Un respaldo con otra estructura (con o sin materias) dejaría los datos ilegibles.
+                    const msg = backup.sgcMaterias?.activo ? 'Este respaldo es de un sistema con varias materias y el actual aún no las tiene activadas.' : 'Este respaldo es anterior a las materias (una sola materia) y el sistema actual ya las tiene activadas.';
+                    if (resultado) { resultado.className = 'mt-3 text-xs p-2 rounded-lg bg-rose-50 text-rose-700'; resultado.textContent = '❌ No se restauró nada: ' + msg; }
+                    event.target.value = '';
+                    return;
+                }
                 let ok = 0, fallidos = 0;
                 const nodos = backup._meta?.nodos || NODOS_BACKUP;
                 for (const nodo of nodos) {
                     if (!(nodo in backup)) continue;
                     try {
-                        if (authOk) await guardarValorFirebase(nodo, backup[nodo] !== undefined ? backup[nodo] : null);
+                        if (authOk) await guardarValorFirebase(nodo, backup[nodo] !== undefined ? backup[nodo] : null, { fisico: true });
                         ok++;
                     } catch(e) { fallidos++; console.error('Error restaurando', nodo, e); }
                 }
