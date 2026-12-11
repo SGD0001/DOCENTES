@@ -4071,7 +4071,7 @@ video {
         const SGC_MAT_DEFECTO = 'Informática Aplicada';
         const SGC_MAT_RAICES = {
             nptNotas: 1, nptEvaluacionesIA: 1, nptArchivos: 1, nptArchivosMeta: 1, nptExamenBloqueos: 1,
-            nptObservacionesDevolucion: 1, nptSolicitudesRecuperacion: 1, nptSolicitudesRecuperacionExpiradas: 1,
+            nptObservacionesDevolucion: 1, nptSolicitudesRecuperacion: 1,
             nptConfig: 2, nptExamenes: 2, nptExamenesRecuperacion: 2, nptInsumoPreguntas: 2, nptRubricas: 2,
             nptSupletorioPreguntas: 2, nptSupletorioConfig: 2, nptHabilitacionEstudiantes: 2,
             nptExamenHabilitacionEstudiantes: 2, nptExamenRecuperacionHabilitacionEstudiantes: 2,
@@ -4245,14 +4245,17 @@ video {
             const raices = Object.entries(SGC_MAT_RAICES);
             for (let r = 0; r < raices.length; r++) {
                 const [raiz, d] = raices[r];
-                const primeros = await sgcLeerClavesFisico(raiz);
+                let primeros;
+                try { primeros = await sgcLeerClavesFisico(raiz); } catch (e) { throw new Error(`No se pudo leer «${raiz}» (¿falta su regla en Firebase?): ${e?.message || e}`); }
                 let hechos = 0;
                 const texto = () => `Paso ${r + 1} de ${raices.length} · ${raiz}: ${primeros.length ? `elemento ${Math.min(hechos + 1, primeros.length)} de ${primeros.length}` : 'sin datos'} · ${resumen.movidos} bloques movidos en total`;
                 resumen.alAvanzar = () => informar(texto());
                 informar(texto());
                 await sgcMatEnParalelo(primeros, 4, async k1 => {
-                    if (d === 1) await sgcMatMoverNivel(`${raiz}/${k1}`, mat, resumen);
-                    else for (const pv of await sgcLeerClavesFisico(`${raiz}/${k1}`)) await sgcMatMoverNivel(`${raiz}/${k1}/${pv}`, mat, resumen);
+                    try {
+                        if (d === 1) await sgcMatMoverNivel(`${raiz}/${k1}`, mat, resumen);
+                        else for (const pv of await sgcLeerClavesFisico(`${raiz}/${k1}`)) await sgcMatMoverNivel(`${raiz}/${k1}/${pv}`, mat, resumen);
+                    } catch (e) { throw new Error(`En ${raiz}/${k1}: ${e?.message || e}`); }
                     hechos++; informar(texto());
                 });
             }
