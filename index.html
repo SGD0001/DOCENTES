@@ -4205,6 +4205,18 @@ video {
         }
         // Mueve cada dato antiguo de "base/{k}" a "base/{materia}/{k}": copia, verifica la copia y solo entonces borra el original.
         // Es repetible: si se interrumpe, al volver a ejecutarla continúa con lo que falte.
+        // Ejecuta fn sobre cada elemento con un máximo de "limite" tareas a la vez; ante un error deja de iniciar nuevas y lo propaga.
+        async function sgcMatEnParalelo(items, limite, fn) {
+            let i = 0, error = null;
+            const trabajador = async () => {
+                while (!error && i < items.length) {
+                    const idx = i++;
+                    try { await fn(items[idx], idx); } catch (e) { error = error || e; }
+                }
+            };
+            await Promise.all(Array.from({ length: Math.max(1, Math.min(limite, items.length)) }, trabajador));
+            if (error) throw error;
+        }
         async function sgcMatMoverNivel(base, mat, resumen) {
             const claves = (await sgcLeerClavesFisico(base)).filter(k => k !== mat);
             for (const k of claves) {
@@ -4216,6 +4228,7 @@ video {
                 if (sgcFirmaDatos(leido) !== sgcFirmaDatos(valor)) throw new Error(`La verificación de la copia falló en ${destino}. No se borró nada del original.`);
                 await sgcBorrarFisico(`${base}/${k}`);
                 resumen.movidos++;
+                resumen.alAvanzar?.();
             }
         }
         async function sgcMatMigrar({ nombreDefecto = SGC_MAT_DEFECTO, informar = () => {} } = {}) {
@@ -4229,14 +4242,21 @@ video {
             try { await sgcEscribirFisico('sgcMaterias/sonda', new Date().toISOString()); await sgcBorrarFisico('sgcMaterias/sonda'); }
             catch (e) { throw new Error('Firebase no permite guardar el estado de materias. Publica primero las reglas nuevas (reglas_firebase_rtdb.json) y vuelve a intentarlo. Detalle: ' + (e?.message || e)); }
             const resumen = { movidos: 0 };
-            for (const [raiz, d] of Object.entries(SGC_MAT_RAICES)) {
-                informar(`Moviendo ${raiz}… (${resumen.movidos} datos movidos)`);
+            const raices = Object.entries(SGC_MAT_RAICES);
+            for (let r = 0; r < raices.length; r++) {
+                const [raiz, d] = raices[r];
                 const primeros = await sgcLeerClavesFisico(raiz);
-                for (const k1 of primeros) {
+                let hechos = 0;
+                const texto = () => `Paso ${r + 1} de ${raices.length} · ${raiz}: ${primeros.length ? `elemento ${Math.min(hechos + 1, primeros.length)} de ${primeros.length}` : 'sin datos'} · ${resumen.movidos} bloques movidos en total`;
+                resumen.alAvanzar = () => informar(texto());
+                informar(texto());
+                await sgcMatEnParalelo(primeros, 4, async k1 => {
                     if (d === 1) await sgcMatMoverNivel(`${raiz}/${k1}`, mat, resumen);
                     else for (const pv of await sgcLeerClavesFisico(`${raiz}/${k1}`)) await sgcMatMoverNivel(`${raiz}/${k1}/${pv}`, mat, resumen);
-                }
+                    hechos++; informar(texto());
+                });
             }
+            resumen.alAvanzar = null;
             informar('Activando las materias…');
             const estado = { activo: true, defecto: nombreDefecto, idDefecto: mat, migradoEn: new Date().toISOString(), version: 1, datosMovidos: resumen.movidos };
             await sgcEscribirFisico('sgcMaterias', estado);
